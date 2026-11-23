@@ -3,7 +3,7 @@ name: Regression tests
 on:
   pull_request:
   push:
-    branches: [main, net/standards-mobile-fixes]
+    branches: [main]
 
 jobs:
   regression:
