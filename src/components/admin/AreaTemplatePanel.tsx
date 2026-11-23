@@ -10,6 +10,7 @@ import {
   updateAreaTemplateField,
   updateCatalogStandardField,
   setCatalogStandardPhotoRequired,
+  setAreaTemplateMinPhotoCount,
   duplicateAreaTemplate,
   type AreaTemplateDetail,
 } from "@/app/(dashboard)/dashboard/admin/standards/actions";
@@ -26,6 +27,8 @@ export function AreaTemplatePanel({
   const [name, setName] = useState(areaTemplate.name);
   const [isSavingName, startSavingName] = useTransition();
   const [isDuplicating, startDuplicating] = useTransition();
+  const [minPhotoCount, setMinPhotoCount] = useState(areaTemplate.minPhotoCount);
+  const [isSavingMinPhotos, startSavingMinPhotos] = useTransition();
   const sectionRef = useRef<HTMLElement>(null);
 
   // Picking an area from the list to its left is a real navigation
@@ -51,6 +54,12 @@ export function AreaTemplatePanel({
       await updateAreaTemplateField(areaTemplate.id, "name", trimmed);
       setRenaming(false);
     });
+  }
+
+  function saveMinPhotoCount(value: number) {
+    const clamped = Math.max(0, Math.round(value));
+    setMinPhotoCount(clamped);
+    startSavingMinPhotos(() => setAreaTemplateMinPhotoCount(areaTemplate.id, clamped));
   }
 
   function duplicate() {
@@ -114,6 +123,20 @@ export function AreaTemplatePanel({
             Duplicate
           </button>
         </div>
+        <label className="flex items-center gap-2.5 text-[13px] font-semibold text-dash-ink-2">
+          Minimum photos for this area
+          <input
+            type="number"
+            min={0}
+            value={minPhotoCount}
+            onChange={(e) => saveMinPhotoCount(Number(e.target.value) || 0)}
+            className="h-8 w-16 rounded-lg border border-dash-input-border px-2 text-center text-sm text-dash-ink"
+          />
+          {isSavingMinPhotos && <Loader2 className="h-3.5 w-3.5 animate-spin text-dash-muted" />}
+          <span className="font-normal text-dash-muted">
+            0 = no requirement -- a job needs at least this many photos across the whole area to be submitted.
+          </span>
+        </label>
       </div>
 
       <ol className="m-0 list-none p-0 py-2">

@@ -17,9 +17,21 @@ export interface CleaningChecklistItem {
   title: string;
   description: string | null;
   area: string | null;
+  /** The client's area instance this item belongs to (e.g. which
+   *  "Office 1" vs "Office 2") -- groups items for the area-level
+   *  minimum photo count. Null for rows created before that existed. */
+  clientAreaId: string | null;
   reviewStatus: string;
   supervisorComment: string | null;
   isObsolete: boolean;
+  photoRequired: boolean;
+  /** Minimum total cleaner photos needed across every item sharing this
+   *  item's clientAreaId -- the same value on every item in that area,
+   *  snapshotted from the area template at checklist-assignment time. */
+  minPhotoCount: number;
+  /** Set by the cleaner for a photoRequired===false item they've
+   *  finished without adding a photo. Ignored once a photo exists. */
+  completedWithoutPhoto: boolean;
   photos: CleaningPhoto[];
 }
 
@@ -98,7 +110,9 @@ export async function getCleaningDetailForParty(
       : Promise.resolve({ data: null }),
     admin
       .from("cleaning_standards")
-      .select("id, title, description, area, review_status, supervisor_comment, is_obsolete")
+      .select(
+        "id, title, description, area, client_area_id, review_status, supervisor_comment, is_obsolete, photo_required, min_photo_count, completed_without_photo"
+      )
       .eq("cleaning_id", cleaningId)
       .order("sort_order", { ascending: true }),
     admin
@@ -168,9 +182,13 @@ export async function getCleaningDetailForParty(
       title: c.title,
       description: c.description,
       area: c.area,
+      clientAreaId: c.client_area_id,
       reviewStatus: c.review_status,
       supervisorComment: c.supervisor_comment,
       isObsolete: c.is_obsolete,
+      photoRequired: c.photo_required,
+      minPhotoCount: c.min_photo_count,
+      completedWithoutPhoto: c.completed_without_photo,
       photos: photosByStandard.get(c.id) ?? [],
     })),
     comments: (comments ?? []).map((c) => ({

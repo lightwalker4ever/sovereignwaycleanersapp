@@ -16,6 +16,7 @@ import {
   uploadCleaningPhoto,
   deleteCleaningPhoto,
   submitForReview,
+  setStandardCompletedWithoutPhoto,
 } from "@/app/(dashboard)/dashboard/cleaner/actions";
 import type { CleaningDetailForParty, CleaningChecklistItem } from "@/lib/cleanings";
 
@@ -50,6 +51,8 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
   const [isStarting, startStarting] = useTransition();
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, startSubmitting] = useTransition();
+  const [markError, setMarkError] = useState<string | null>(null);
+  const [isMarking, startMarking] = useTransition();
   const fileInputRef = useRef<HTMLInputElement>(null);
   // null = no manual override, follow the default "first not-yet-done
   // item" wizard flow; "" = explicitly collapsed everything; an id =
@@ -64,14 +67,44 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
   const displayStatus = toDisplayCleaningStatus(status, hasNotMet, cleaning.scheduledAt, cleaning.startedAt);
 
   const cleanerPhotosFor = (item: CleaningChecklistItem) => item.photos.filter((p) => p.authorRole === "cleaner");
-  const isPhotographed = (item: CleaningChecklistItem) => cleanerPhotosFor(item).length > 0;
-  const doneCount = items.filter(isPhotographed).length;
-  const ready = items.length > 0 && doneCount === items.length;
-  const firstUndoneId = items.find((i) => !isPhotographed(i))?.id ?? null;
+  const hasPhoto = (item: CleaningChecklistItem) => cleanerPhotosFor(item).length > 0;
+  // A photo always counts as done regardless of photoRequired; an item
+  // that doesn't require one can also be finished via "mark done, no
+  // photo needed" (completedWithoutPhoto).
+  const isDone = (item: CleaningChecklistItem) => hasPhoto(item) || (!item.photoRequired && item.completedWithoutPhoto);
+  const doneCount = items.filter(isDone).length;
+  const firstUndoneId = items.find((i) => !isDone(i))?.id ?? null;
   const openId = editable ? (manualOpenId === null ? firstUndoneId : manualOpenId || null) : null;
+
+  // Grouped by clientAreaId (falling back to the area label for rows
+  // from before that column existed) so a client with "Office 1" and
+  // "Office 2" tracks each instance's own photo minimum separately.
+  const areaGroups = new Map<string, { label: string; have: number; min: number }>();
+  for (const item of items) {
+    const key = item.clientAreaId ?? `label:${item.area ?? ""}`;
+    const g = areaGroups.get(key) ?? { label: item.area || "This area", have: 0, min: item.minPhotoCount };
+    g.have += cleanerPhotosFor(item).length;
+    areaGroups.set(key, g);
+  }
+  const areasShort = [...areaGroups.values()].filter((g) => g.have < g.min);
+
+  const ready = items.length > 0 && doneCount === items.length && areasShort.length === 0;
 
   function toggleItem(itemId: string) {
     setManualOpenId(openId === itemId ? "" : itemId);
+  }
+
+  function handleMarkWithoutPhoto(itemId: string, value: boolean) {
+    setMarkError(null);
+    startMarking(async () => {
+      try {
+        await setStandardCompletedWithoutPhoto(itemId, value);
+        setManualOpenId(value ? null : itemId);
+        router.refresh();
+      } catch (e) {
+        setMarkError(e instanceof Error ? e.message : "Failed to update");
+      }
+    });
   }
 
   function handleTakePhoto() {
@@ -215,7 +248,7 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
 
       <ol className="flex flex-1 list-none flex-col gap-2.5 px-4 py-3">
         {items.map((item, idx) => {
-          const done = isPhotographed(item);
+          const done = isDone(item);
           const isOpen = item.id === openId;
           const photos = cleanerPhotosFor(item);
           return (
@@ -261,13 +294,15 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
                   <span className="text-[15px] font-bold">{item.title}</span>
                   <span className="text-xs text-dash-muted">
                     {done
-                      ? `Photographed${photos.length > 1 ? ` · ${photos.length} photos` : ""}`
+                      ? photos.length > 0
+                        ? `Photographed${photos.length > 1 ? ` · ${photos.length} photos` : ""}`
+                        : "Marked done · no photo needed"
                       : isOpen
                         ? `${item.area || "General"} · up next`
                         : item.area || "General"}
                   </span>
                 </span>
-                {done && (
+                {photos.length > 0 && (
                   <span className="relative h-12 w-12 shrink-0">
                     <PhotoTile signedUrl={photos[0]?.signedUrl} square />
                     {photos.length > 1 && (
@@ -307,8 +342,20 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
                     className="flex h-14 items-center justify-center gap-2.5 rounded-[14px] bg-dash-brand-700 text-base font-extrabold text-white"
                   >
                     {isUploading ? <Loader2 size={22} className="animate-spin" /> : <Camera size={22} aria-hidden="true" />}
-                    {done ? "Take another photo" : "Take photo"}
+                    {photos.length > 0 ? "Take another photo" : "Take photo"}
                   </button>
+                  {!item.photoRequired && photos.length === 0 && (
+                    <button
+                      type="button"
+                      disabled={isMarking}
+                      onClick={() => handleMarkWithoutPhoto(item.id, !item.completedWithoutPhoto)}
+                      className="flex h-11 items-center justify-center gap-2 rounded-xl border border-dash-input-border bg-white text-sm font-semibold"
+                    >
+                      {isMarking && <Loader2 size={16} className="animate-spin" />}
+                      {item.completedWithoutPhoto ? "Undo -- needs a photo after all" : "No photo needed -- mark as done"}
+                    </button>
+                  )}
+                  {markError && <p className="text-sm text-dash-danger">{markError}</p>}
                   <button
                     type="button"
                     onClick={() => setNoteOpenId(noteOpenId === item.id ? null : item.id)}
@@ -380,9 +427,12 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
               Submit for review
             </button>
             <span className="text-center text-xs text-dash-muted">
-              {submitError ?? (ready
-                ? `${cleaning.supervisorName || "Your supervisor"} will be notified`
-                : `${left} photo${left === 1 ? "" : "s"} to go before you can submit`)}
+              {submitError ??
+                (ready
+                  ? `${cleaning.supervisorName || "Your supervisor"} will be notified`
+                  : left > 0
+                    ? `${left} standard${left === 1 ? "" : "s"} to go before you can submit`
+                    : `${areasShort[0]?.label ?? "An area"} needs ${areasShort[0] ? areasShort[0].min - areasShort[0].have : 0} more photo${areasShort[0] && areasShort[0].min - areasShort[0].have === 1 ? "" : "s"}`)}
             </span>
           </>
         ) : (

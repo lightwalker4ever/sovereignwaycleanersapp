@@ -13,11 +13,12 @@ export interface ClientStandardItem {
   /** The area *instance's* label (e.g. "Office 1"), not the template name. */
   area: string;
   enabled: boolean;
+  photoRequired: boolean;
 }
 
 export interface ClientStandardState {
   bucketId: string;
-  areas: { id: string; label: string; areaTemplateId: string }[];
+  areas: { id: string; label: string; areaTemplateId: string; minPhotoCount: number }[];
   items: ClientStandardItem[];
 }
 
@@ -62,35 +63,53 @@ export async function resolveClientStandardState(
     .eq("client_id", clientId)
     .order("sort_order", { ascending: true });
   if (areasError) throw new Error(areasError.message);
-  const areaSummaries = areas?.map((a) => ({ id: a.id, label: a.label, areaTemplateId: a.area_template_id })) ?? [];
   if (!areas || areas.length === 0) {
-    return { bucketId: assignment.bucket_id, areas: areaSummaries, items: [] };
+    return { bucketId: assignment.bucket_id, areas: [], items: [] };
   }
 
   const templateIds = [...new Set(areas.map((a) => a.area_template_id))];
   const areaIds = areas.map((a) => a.id);
 
-  const [{ data: templateStandards, error: stdError }, { data: overrides, error: overrideError }] =
-    await Promise.all([
-      admin
-        .from("area_template_standards")
-        .select("id, area_template_id, sort_order, standards_catalog(title, description)")
-        .in("area_template_id", templateIds)
-        .order("sort_order", { ascending: true }),
-      admin
-        .from("client_area_standard_overrides")
-        .select("client_area_id, area_template_standard_id, enabled")
-        .in("client_area_id", areaIds),
-    ]);
+  const [
+    { data: templateStandards, error: stdError },
+    { data: overrides, error: overrideError },
+    { data: templates, error: templatesError },
+  ] = await Promise.all([
+    admin
+      .from("area_template_standards")
+      .select("id, area_template_id, sort_order, standards_catalog(title, description, photo_required)")
+      .in("area_template_id", templateIds)
+      .order("sort_order", { ascending: true }),
+    admin
+      .from("client_area_standard_overrides")
+      .select("client_area_id, area_template_standard_id, enabled")
+      .in("client_area_id", areaIds),
+    admin.from("area_templates").select("id, min_photo_count").in("id", templateIds),
+  ]);
   if (stdError) throw new Error(stdError.message);
   if (overrideError) throw new Error(overrideError.message);
+  if (templatesError) throw new Error(templatesError.message);
 
-  const standardsByTemplate = new Map<string, { id: string; title: string; description: string | null }[]>();
+  const minPhotoCountByTemplate = new Map((templates ?? []).map((t) => [t.id, t.min_photo_count]));
+
+  const standardsByTemplate = new Map<
+    string,
+    { id: string; title: string; description: string | null; photoRequired: boolean }[]
+  >();
   for (const s of templateStandards ?? []) {
-    const catalogEntry = s.standards_catalog as unknown as { title: string; description: string | null } | null;
+    const catalogEntry = s.standards_catalog as unknown as {
+      title: string;
+      description: string | null;
+      photo_required: boolean;
+    } | null;
     if (!catalogEntry) continue;
     const list = standardsByTemplate.get(s.area_template_id) ?? [];
-    list.push({ id: s.id, title: catalogEntry.title, description: catalogEntry.description });
+    list.push({
+      id: s.id,
+      title: catalogEntry.title,
+      description: catalogEntry.description,
+      photoRequired: catalogEntry.photo_required,
+    });
     standardsByTemplate.set(s.area_template_id, list);
   }
 
@@ -103,6 +122,13 @@ export async function resolveClientStandardState(
       .map((o) => `${o.client_area_id}:${o.area_template_standard_id}`)
   );
 
+  const areaSummaries = areas.map((a) => ({
+    id: a.id,
+    label: a.label,
+    areaTemplateId: a.area_template_id,
+    minPhotoCount: minPhotoCountByTemplate.get(a.area_template_id) ?? 0,
+  }));
+
   const items: ClientStandardItem[] = [];
   for (const area of areas) {
     for (const s of standardsByTemplate.get(area.area_template_id) ?? []) {
@@ -113,6 +139,7 @@ export async function resolveClientStandardState(
         description: s.description,
         area: area.label,
         enabled: !disabled.has(`${area.id}:${s.id}`),
+        photoRequired: s.photoRequired,
       });
     }
   }
@@ -157,6 +184,8 @@ export async function assignChecklistToCleaning(
     return { success: false, error: "This client's standard bucket has no enabled standards" };
   }
 
+  const minPhotoCountByArea = new Map(state.areas.map((a) => [a.id, a.minPhotoCount]));
+
   const { error: checklistError } = await admin.from("cleaning_standards").insert(
     enabledItems.map((item, index) => ({
       cleaning_id: cleaningId,
@@ -166,6 +195,8 @@ export async function assignChecklistToCleaning(
       description: item.description,
       area: item.area,
       sort_order: index,
+      photo_required: item.photoRequired,
+      min_photo_count: minPhotoCountByArea.get(item.clientAreaId) ?? 0,
     }))
   );
   if (checklistError) {
@@ -409,6 +440,7 @@ export async function refreshCleaningStandards(
       .filter(([key]) => key !== null) as [string, NonNullable<(typeof existing)[number]>][]
   );
   let nextSortOrder = (existing ?? []).reduce((max, r) => Math.max(max, r.sort_order), -1) + 1;
+  const minPhotoCountByArea = new Map(state.areas.map((a) => [a.id, a.minPhotoCount]));
 
   const toInsert = liveEnabled
     .filter((item) => !existingByKey.has(`${item.clientAreaId}:${item.standardId}`))
@@ -420,6 +452,8 @@ export async function refreshCleaningStandards(
       description: item.description,
       area: item.area,
       sort_order: nextSortOrder++,
+      photo_required: item.photoRequired,
+      min_photo_count: minPhotoCountByArea.get(item.clientAreaId) ?? 0,
     }));
 
   const toUnObsolete = (existing ?? []).filter((r) => {
@@ -440,7 +474,14 @@ export async function refreshCleaningStandards(
     writes.push(
       admin
         .from("cleaning_standards")
-        .update({ title: item.title, description: item.description, area: item.area, is_obsolete: false })
+        .update({
+          title: item.title,
+          description: item.description,
+          area: item.area,
+          is_obsolete: false,
+          photo_required: item.photoRequired,
+          min_photo_count: minPhotoCountByArea.get(item.clientAreaId) ?? 0,
+        })
         .eq("id", row.id)
     );
   }
@@ -458,7 +499,13 @@ export async function refreshCleaningStandards(
     writes.push(
       admin
         .from("cleaning_standards")
-        .update({ title: item.title, description: item.description, area: item.area })
+        .update({
+          title: item.title,
+          description: item.description,
+          area: item.area,
+          photo_required: item.photoRequired,
+          min_photo_count: minPhotoCountByArea.get(item.clientAreaId) ?? 0,
+        })
         .eq("id", row.id)
     );
   }
