@@ -85,7 +85,7 @@ export default async function CleanerTodayPage() {
                 />
               </div>
               <div className="mt-1.5 text-[13px] text-dash-sidebar-text">
-                {current.done} of {current.total} standards photographed
+                {current.done} of {current.total} standards approved
               </div>
             </div>
             <span className="flex h-13 items-center justify-center gap-2 rounded-[14px] bg-white text-base font-extrabold text-dash-brand-900">

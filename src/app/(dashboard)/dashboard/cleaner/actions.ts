@@ -2,6 +2,7 @@
 
 import { randomUUID } from "crypto";
 import { revalidatePath } from "next/cache";
+import { getSubmissionReadiness, submissionBlocker } from "@/lib/submission-readiness";
 import { assertIsRole } from "@/lib/supabase/auth-helpers";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getCleaningDetailForParty, type CleaningDetailForParty } from "@/lib/cleanings";
@@ -232,7 +233,7 @@ export async function submitForReview(cleaningId: string) {
   // bypassed by calling the action directly.
   const { data: standards, error: standardsError } = await admin
     .from("cleaning_standards")
-    .select("id, area, client_area_id, photo_required, min_photo_count, completed_without_photo")
+    .select("id, area, client_area_id, photo_required, min_photo_count, completed_without_photo, is_obsolete")
     .eq("cleaning_id", cleaningId);
   if (standardsError) throw new Error(standardsError.message);
 
@@ -248,29 +249,20 @@ export async function submitForReview(cleaningId: string) {
     photoCountByStandard.set(p.cleaning_standard_id, (photoCountByStandard.get(p.cleaning_standard_id) ?? 0) + 1);
   }
 
-  for (const s of standards ?? []) {
-    const hasPhoto = (photoCountByStandard.get(s.id) ?? 0) > 0;
-    if (s.photo_required ? !hasPhoto : !hasPhoto && !s.completed_without_photo) {
-      throw new Error("Every standard needs a photo (or, if it doesn't require one, to be marked done) first");
-    }
-  }
-
-  const photoCountByArea = new Map<string, number>();
-  const labelByArea = new Map<string, string>();
-  const minByArea = new Map<string, number>();
-  for (const s of standards ?? []) {
-    if (!s.client_area_id) continue;
-    photoCountByArea.set(s.client_area_id, (photoCountByArea.get(s.client_area_id) ?? 0) + (photoCountByStandard.get(s.id) ?? 0));
-    labelByArea.set(s.client_area_id, s.area ?? "This area");
-    minByArea.set(s.client_area_id, s.min_photo_count);
-  }
-  for (const [areaId, min] of minByArea) {
-    const have = photoCountByArea.get(areaId) ?? 0;
-    if (have < min) {
-      const short = min - have;
-      throw new Error(`${labelByArea.get(areaId)} needs ${short} more photo${short === 1 ? "" : "s"} before you can submit`);
-    }
-  }
+  const blocker = submissionBlocker(
+    getSubmissionReadiness(
+      (standards ?? []).map((s) => ({
+        area: s.area,
+        clientAreaId: s.client_area_id,
+        photoRequired: s.photo_required,
+        minPhotoCount: s.min_photo_count,
+        completedWithoutPhoto: s.completed_without_photo,
+        isObsolete: s.is_obsolete,
+        cleanerPhotoCount: photoCountByStandard.get(s.id) ?? 0,
+      }))
+    )
+  );
+  if (blocker) throw new Error(blocker);
 
   const { error: updateError } = await admin
     .from("cleanings")
