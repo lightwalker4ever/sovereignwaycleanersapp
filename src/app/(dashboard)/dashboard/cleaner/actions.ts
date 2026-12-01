@@ -213,7 +213,11 @@ export async function setStandardCompletedWithoutPhoto(cleaningStandardId: strin
   revalidatePath(`/dashboard/cleaner/${standard.cleaning_id}`);
 }
 
-export async function submitForReview(cleaningId: string) {
+/** Reasons the cleaner can act on are returned, not thrown: Next.js
+ *  replaces thrown messages with a generic one in production. */
+export async function submitForReview(
+  cleaningId: string
+): Promise<{ success: true } | { success: false; error: string }> {
   const { user } = await assertIsRole(["cleaner"]);
 
   const admin = createAdminClient();
@@ -224,7 +228,7 @@ export async function submitForReview(cleaningId: string) {
     .single();
   if (error || !cleaning) throw new Error("Cleaning not found");
   if (cleaning.cleaner_id !== user.id) throw new Error("Not your cleaning");
-  if (cleaning.status !== "in_progress") throw new Error("This job isn't in progress");
+  if (cleaning.status !== "in_progress") return { success: false, error: "This job isn't in progress" };
 
   // Re-checked here rather than trusted from the client -- the UI
   // already gates the submit button on the same two rules (every
@@ -262,7 +266,7 @@ export async function submitForReview(cleaningId: string) {
       }))
     )
   );
-  if (blocker) throw new Error(blocker);
+  if (blocker) return { success: false, error: blocker };
 
   const { error: updateError } = await admin
     .from("cleanings")
@@ -273,4 +277,5 @@ export async function submitForReview(cleaningId: string) {
   revalidatePath(`/dashboard/cleaner/${cleaningId}`);
   revalidatePath("/dashboard/cleaner");
   revalidatePath("/dashboard/admin/cleanings");
+  return { success: true };
 }

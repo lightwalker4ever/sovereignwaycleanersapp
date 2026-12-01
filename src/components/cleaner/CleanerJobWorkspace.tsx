@@ -32,6 +32,7 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
   const router = useRouter();
   const [items, setItems] = useState<CleaningChecklistItem[]>(cleaning.checklist);
   const [status, setStatus] = useState(cleaning.status);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   // Re-sync local state after router.refresh() (start job / photo upload /
   // submit) hands us a new `cleaning` prop -- see ReviewWorkspace for why
   // this must happen during render, not in an effect.
@@ -40,6 +41,8 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
     setSynced(cleaning);
     setItems(cleaning.checklist);
     setStatus(cleaning.status);
+    // Superseded: `blocker` is recomputed from the fresh data.
+    setSubmitError(null);
   }
 
   const [noteOpenId, setNoteOpenId] = useState<string | null>(null);
@@ -50,8 +53,7 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
   const [isDeleting, startDeleting] = useTransition();
   const [startError, setStartError] = useState<string | null>(null);
   const [isStarting, startStarting] = useTransition();
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [isSubmitting, startSubmitting] = useTransition();
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [markError, setMarkError] = useState<string | null>(null);
   // Not useTransition: see AreaTemplatePanel's isSavingMinPhotos.
   const [isMarking, setIsMarking] = useState(false);
@@ -159,16 +161,22 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
     });
   }
 
-  function handleSubmit() {
+  async function handleSubmit() {
     setSubmitError(null);
-    startSubmitting(async () => {
-      try {
-        await submitForReview(cleaning.id);
+    setIsSubmitting(true);
+    try {
+      const result = await submitForReview(cleaning.id);
+      if (result.success) {
         router.push("/dashboard/cleaner");
-      } catch (e) {
-        setSubmitError(e instanceof Error ? e.message : "Failed to submit");
+        return;
       }
-    });
+      // Our copy of the job was out of date -- show why, and catch up.
+      setSubmitError(result.error);
+      router.refresh();
+    } catch {
+      setSubmitError("Couldn't submit this job. Please try again.");
+    }
+    setIsSubmitting(false);
   }
 
   return (
@@ -421,8 +429,8 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
               Submit for review
             </button>
             <span className="text-center text-xs text-dash-muted">
-              {submitError ??
-                blocker ??
+              {blocker ??
+                submitError ??
                 (ready ? `${cleaning.supervisorName || "Your supervisor"} will be notified` : "No standards on this job yet")}
             </span>
           </>

@@ -4,6 +4,7 @@ import { randomUUID } from "crypto";
 import { revalidatePath } from "next/cache";
 import { assertIsRole } from "@/lib/supabase/auth-helpers";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getReviewProgress } from "@/lib/review-progress";
 import { getCleaningDetailForParty, type CleaningDetailForParty } from "@/lib/cleanings";
 import { toDisplayCleaningStatus, aggregateChecklistByCleaning, type DisplayCleaningStatus } from "@/lib/cleaning-status";
 
@@ -242,10 +243,13 @@ export async function finalizeCleaning(cleaningId: string) {
 
   const { data: checklist, error: checklistError } = await admin
     .from("cleaning_standards")
-    .select("review_status")
+    .select("review_status, is_obsolete")
     .eq("cleaning_id", cleaningId);
   if (checklistError) throw new Error(checklistError.message);
-  if (!checklist || checklist.length === 0 || checklist.some((c) => c.review_status !== "met")) {
+  const progress = getReviewProgress(
+    (checklist ?? []).map((c) => ({ reviewStatus: c.review_status, isObsolete: c.is_obsolete }))
+  );
+  if (!progress.canFinalize) {
     throw new Error("Every standard must be marked met before finalizing");
   }
 
