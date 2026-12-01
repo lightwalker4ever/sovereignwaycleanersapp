@@ -10,12 +10,14 @@ import { StatusPill } from "@/components/ui/StatusPill";
 import { PhotoTile } from "@/components/ui/PhotoTile";
 import { Textarea } from "@/components/ui/textarea";
 import { toDisplayCleaningStatus } from "@/lib/cleaning-status";
+import { getSubmissionReadiness, isItemDone, submissionBlocker } from "@/lib/submission-readiness";
 import { compressImage } from "@/lib/image-compress";
 import {
   startCleaning,
   uploadCleaningPhoto,
   deleteCleaningPhoto,
   submitForReview,
+  setStandardCompletedWithoutPhoto,
 } from "@/app/(dashboard)/dashboard/cleaner/actions";
 import type { CleaningDetailForParty, CleaningChecklistItem } from "@/lib/cleanings";
 
@@ -30,6 +32,7 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
   const router = useRouter();
   const [items, setItems] = useState<CleaningChecklistItem[]>(cleaning.checklist);
   const [status, setStatus] = useState(cleaning.status);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   // Re-sync local state after router.refresh() (start job / photo upload /
   // submit) hands us a new `cleaning` prop -- see ReviewWorkspace for why
   // this must happen during render, not in an effect.
@@ -38,6 +41,8 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
     setSynced(cleaning);
     setItems(cleaning.checklist);
     setStatus(cleaning.status);
+    // Superseded: `blocker` is recomputed from the fresh data.
+    setSubmitError(null);
   }
 
   const [noteOpenId, setNoteOpenId] = useState<string | null>(null);
@@ -48,8 +53,10 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
   const [isDeleting, startDeleting] = useTransition();
   const [startError, setStartError] = useState<string | null>(null);
   const [isStarting, startStarting] = useTransition();
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [isSubmitting, startSubmitting] = useTransition();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [markError, setMarkError] = useState<string | null>(null);
+  // Not useTransition: see AreaTemplatePanel's isSavingMinPhotos.
+  const [isMarking, setIsMarking] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // null = no manual override, follow the default "first not-yet-done
   // item" wizard flow; "" = explicitly collapsed everything; an id =
@@ -64,14 +71,34 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
   const displayStatus = toDisplayCleaningStatus(status, hasNotMet, cleaning.scheduledAt, cleaning.startedAt);
 
   const cleanerPhotosFor = (item: CleaningChecklistItem) => item.photos.filter((p) => p.authorRole === "cleaner");
-  const isPhotographed = (item: CleaningChecklistItem) => cleanerPhotosFor(item).length > 0;
-  const doneCount = items.filter(isPhotographed).length;
-  const ready = items.length > 0 && doneCount === items.length;
-  const firstUndoneId = items.find((i) => !isPhotographed(i))?.id ?? null;
+  const isDone = (item: CleaningChecklistItem) =>
+    isItemDone({ ...item, cleanerPhotoCount: cleanerPhotosFor(item).length });
+  const firstUndoneId = items.find((i) => !i.isObsolete && !isDone(i))?.id ?? null;
   const openId = editable ? (manualOpenId === null ? firstUndoneId : manualOpenId || null) : null;
+
+  // Same rules submitForReview() enforces on the server.
+  const readiness = getSubmissionReadiness(
+    items.map((i) => ({ ...i, cleanerPhotoCount: cleanerPhotosFor(i).length }))
+  );
+  const blocker = submissionBlocker(readiness);
+  const ready = items.length > 0 && blocker === null;
 
   function toggleItem(itemId: string) {
     setManualOpenId(openId === itemId ? "" : itemId);
+  }
+
+  async function handleMarkWithoutPhoto(itemId: string, value: boolean) {
+    setMarkError(null);
+    setIsMarking(true);
+    try {
+      await setStandardCompletedWithoutPhoto(itemId, value);
+      setManualOpenId(value ? null : itemId);
+      router.refresh();
+    } catch (e) {
+      setMarkError(e instanceof Error ? e.message : "Failed to update");
+    } finally {
+      setIsMarking(false);
+    }
   }
 
   function handleTakePhoto() {
@@ -134,19 +161,23 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
     });
   }
 
-  function handleSubmit() {
+  async function handleSubmit() {
     setSubmitError(null);
-    startSubmitting(async () => {
-      try {
-        await submitForReview(cleaning.id);
+    setIsSubmitting(true);
+    try {
+      const result = await submitForReview(cleaning.id);
+      if (result.success) {
         router.push("/dashboard/cleaner");
-      } catch (e) {
-        setSubmitError(e instanceof Error ? e.message : "Failed to submit");
+        return;
       }
-    });
+      // Our copy of the job was out of date -- show why, and catch up.
+      setSubmitError(result.error);
+      router.refresh();
+    } catch {
+      setSubmitError("Couldn't submit this job. Please try again.");
+    }
+    setIsSubmitting(false);
   }
-
-  const left = items.length - doneCount;
 
   return (
     <div className="flex min-h-dvh flex-col bg-dash-bg font-sans text-dash-ink">
@@ -192,11 +223,11 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
           <div className="h-2 overflow-hidden rounded-full bg-dash-track">
             <div
               className="h-full bg-dash-brand-700"
-              style={{ width: `${items.length > 0 ? Math.round((doneCount / items.length) * 100) : 0}%` }}
+              style={{ width: `${readiness.total > 0 ? Math.round((readiness.done / readiness.total) * 100) : 0}%` }}
             />
           </div>
           <div className="mt-1.5 text-[13px] font-semibold text-dash-ink-2">
-            {doneCount} of {items.length} standards photographed
+            {readiness.done} of {readiness.total} standards done
           </div>
         </div>
       </header>
@@ -209,19 +240,21 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
 
       {notStarted && (
         <div className="mx-4 mt-3 rounded-xl border border-dash-border bg-dash-surface px-3 py-2.5 text-[13px] text-dash-ink-2">
-          Start this job when you arrive to begin photographing each standard.
+          Start this job when you arrive to begin working through each standard.
         </div>
       )}
 
       <ol className="flex flex-1 list-none flex-col gap-2.5 px-4 py-3">
         {items.map((item, idx) => {
-          const done = isPhotographed(item);
+          const done = isDone(item);
+          // Obsolete items stay visible but can't be worked on.
+          const canOpen = editable && !item.isObsolete;
           const isOpen = item.id === openId;
           const photos = cleanerPhotosFor(item);
           return (
             <li
               key={item.id}
-              className="rounded-2xl bg-dash-surface p-3.5"
+              className={`rounded-2xl bg-dash-surface p-3.5 ${item.isObsolete ? "opacity-60" : ""}`}
               style={
                 isOpen
                   ? { border: "2px solid var(--color-dash-brand-700)", boxShadow: "0 6px 18px rgba(15,59,38,0.10)" }
@@ -229,11 +262,11 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
               }
             >
               <div
-                role={editable ? "button" : undefined}
-                tabIndex={editable ? 0 : undefined}
-                onClick={editable ? () => toggleItem(item.id) : undefined}
+                role={canOpen ? "button" : undefined}
+                tabIndex={canOpen ? 0 : undefined}
+                onClick={canOpen ? () => toggleItem(item.id) : undefined}
                 onKeyDown={
-                  editable
+                  canOpen
                     ? (e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
@@ -243,7 +276,7 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
                     : undefined
                 }
                 className="flex items-center gap-3"
-                style={editable ? { cursor: "pointer" } : undefined}
+                style={canOpen ? { cursor: "pointer" } : undefined}
               >
                 <span
                   className="flex size-[30px] flex-none items-center justify-center rounded-full text-sm font-extrabold"
@@ -260,14 +293,18 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
                 <span className="flex flex-1 flex-col gap-0.5">
                   <span className="text-[15px] font-bold">{item.title}</span>
                   <span className="text-xs text-dash-muted">
-                    {done
-                      ? `Photographed${photos.length > 1 ? ` · ${photos.length} photos` : ""}`
+                    {item.isObsolete
+                      ? "No longer required"
+                      : done
+                      ? photos.length > 0
+                        ? `Photographed${photos.length > 1 ? ` · ${photos.length} photos` : ""}`
+                        : "Marked done · no photo needed"
                       : isOpen
                         ? `${item.area || "General"} · up next`
                         : item.area || "General"}
                   </span>
                 </span>
-                {done && (
+                {photos.length > 0 && (
                   <span className="relative h-12 w-12 shrink-0">
                     <PhotoTile signedUrl={photos[0]?.signedUrl} square />
                     {photos.length > 1 && (
@@ -307,8 +344,20 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
                     className="flex h-14 items-center justify-center gap-2.5 rounded-[14px] bg-dash-brand-700 text-base font-extrabold text-white"
                   >
                     {isUploading ? <Loader2 size={22} className="animate-spin" /> : <Camera size={22} aria-hidden="true" />}
-                    {done ? "Take another photo" : "Take photo"}
+                    {photos.length > 0 ? "Take another photo" : "Take photo"}
                   </button>
+                  {!item.photoRequired && photos.length === 0 && (
+                    <button
+                      type="button"
+                      disabled={isMarking}
+                      onClick={() => handleMarkWithoutPhoto(item.id, !item.completedWithoutPhoto)}
+                      className="flex h-11 items-center justify-center gap-2 rounded-xl border border-dash-input-border bg-white text-sm font-semibold"
+                    >
+                      {isMarking && <Loader2 size={16} className="animate-spin" />}
+                      {item.completedWithoutPhoto ? "Undo -- needs a photo after all" : "No photo needed -- mark as done"}
+                    </button>
+                  )}
+                  {markError && <p className="text-sm text-dash-danger">{markError}</p>}
                   <button
                     type="button"
                     onClick={() => setNoteOpenId(noteOpenId === item.id ? null : item.id)}
@@ -380,9 +429,9 @@ export function CleanerJobWorkspace({ cleaning }: { cleaning: CleaningDetailForP
               Submit for review
             </button>
             <span className="text-center text-xs text-dash-muted">
-              {submitError ?? (ready
-                ? `${cleaning.supervisorName || "Your supervisor"} will be notified`
-                : `${left} photo${left === 1 ? "" : "s"} to go before you can submit`)}
+              {blocker ??
+                submitError ??
+                (ready ? `${cleaning.supervisorName || "Your supervisor"} will be notified` : "No standards on this job yet")}
             </span>
           </>
         ) : (

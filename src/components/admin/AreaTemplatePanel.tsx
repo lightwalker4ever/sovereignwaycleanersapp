@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
-import { Loader2, Pencil } from "lucide-react";
+import { Loader2, Minus, Pencil, Plus } from "lucide-react";
 import { EditableTextCell } from "@/components/admin/EditableTextCell";
 import { StandardRowActions } from "@/components/admin/StandardRowActions";
 import { StandardPicker } from "@/components/admin/StandardPicker";
@@ -10,6 +10,7 @@ import {
   updateAreaTemplateField,
   updateCatalogStandardField,
   setCatalogStandardPhotoRequired,
+  setAreaTemplateMinPhotoCount,
   duplicateAreaTemplate,
   type AreaTemplateDetail,
 } from "@/app/(dashboard)/dashboard/admin/standards/actions";
@@ -26,6 +27,14 @@ export function AreaTemplatePanel({
   const [name, setName] = useState(areaTemplate.name);
   const [isSavingName, startSavingName] = useTransition();
   const [isDuplicating, startDuplicating] = useTransition();
+  // Draft is a string so the field can be cleared while typing; only a
+  // whole number is ever saved, and only on blur/Enter or a +/- press.
+  const [savedMinPhotos, setSavedMinPhotos] = useState(areaTemplate.minPhotoCount);
+  const [minPhotosDraft, setMinPhotosDraft] = useState(String(areaTemplate.minPhotoCount));
+  const [minPhotosError, setMinPhotosError] = useState<string | null>(null);
+  // Not useTransition: the save revalidates this page, and isPending can
+  // stay true afterwards in production builds, freezing the controls.
+  const [isSavingMinPhotos, setIsSavingMinPhotos] = useState(false);
   const sectionRef = useRef<HTMLElement>(null);
 
   // Picking an area from the list to its left is a real navigation
@@ -51,6 +60,32 @@ export function AreaTemplatePanel({
       await updateAreaTemplateField(areaTemplate.id, "name", trimmed);
       setRenaming(false);
     });
+  }
+
+  const draftCount = /^\d+$/.test(minPhotosDraft.trim()) ? Number(minPhotosDraft) : null;
+
+  async function saveMinPhotos(next: number | null) {
+    if (isSavingMinPhotos) return;
+    if (next === null || next === savedMinPhotos) {
+      setMinPhotosDraft(String(savedMinPhotos));
+      return;
+    }
+    setMinPhotosError(null);
+    setMinPhotosDraft(String(next));
+    setIsSavingMinPhotos(true);
+    try {
+      await setAreaTemplateMinPhotoCount(areaTemplate.id, next);
+      setSavedMinPhotos(next);
+    } catch {
+      setMinPhotosDraft(String(savedMinPhotos));
+      setMinPhotosError(`Couldn't save that -- the minimum is still ${savedMinPhotos}. Please try again.`);
+    } finally {
+      setIsSavingMinPhotos(false);
+    }
+  }
+
+  function stepMinPhotos(delta: number) {
+    saveMinPhotos(Math.max(0, (draftCount ?? savedMinPhotos) + delta));
   }
 
   function duplicate() {
@@ -113,6 +148,59 @@ export function AreaTemplatePanel({
             {isDuplicating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             Duplicate
           </button>
+        </div>
+        <div className="flex flex-col gap-1.5 text-[13px]">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label htmlFor="min-photos" className="font-semibold text-dash-ink-2">
+              Minimum photos for this area
+            </label>
+            {/* preventDefault on mousedown keeps focus in the field, so a
+                half-typed value isn't saved by blur before the step. */}
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="Fewer photos"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => stepMinPhotos(-1)}
+                disabled={isSavingMinPhotos || (draftCount ?? savedMinPhotos) <= 0}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-dash-input-border text-dash-ink disabled:opacity-40"
+              >
+                <Minus className="h-4 w-4" />
+              </button>
+              <input
+                id="min-photos"
+                type="text"
+                inputMode="numeric"
+                value={minPhotosDraft}
+                readOnly={isSavingMinPhotos}
+                onChange={(e) => setMinPhotosDraft(e.target.value)}
+                onBlur={() => saveMinPhotos(draftCount)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") saveMinPhotos(draftCount);
+                }}
+                className="h-11 w-14 rounded-lg border border-dash-input-border px-2 text-center text-base text-dash-ink"
+              />
+              <button
+                type="button"
+                aria-label="More photos"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => stepMinPhotos(1)}
+                disabled={isSavingMinPhotos}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-dash-input-border text-dash-ink disabled:opacity-40"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </div>
+            {isSavingMinPhotos && <Loader2 className="h-3.5 w-3.5 animate-spin text-dash-muted" />}
+          </div>
+          <span className="text-dash-muted">
+            0 = no requirement. Otherwise a job needs at least this many photos across the whole area to be submitted.
+          </span>
+          {minPhotosError && (
+            <p role="alert" className="text-dash-danger">
+              {minPhotosError}
+            </p>
+          )}
         </div>
       </div>
 

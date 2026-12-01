@@ -2,6 +2,7 @@
 
 import { randomUUID } from "crypto";
 import { revalidatePath } from "next/cache";
+import { getSubmissionReadiness, submissionBlocker } from "@/lib/submission-readiness";
 import { assertIsRole } from "@/lib/supabase/auth-helpers";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getCleaningDetailForParty, type CleaningDetailForParty } from "@/lib/cleanings";
@@ -174,7 +175,49 @@ export async function deleteCleaningPhoto(photoId: string) {
   revalidatePath(`/dashboard/cleaner/${standard.cleaning_id}`);
 }
 
-export async function submitForReview(cleaningId: string) {
+/**
+ * A standard that doesn't require a photo (photo_required snapshotted
+ * false at assignment time) can still be marked done without one --
+ * the toggle this drives. A photo always supersedes it: once one
+ * exists, the UI treats the item as done regardless of this flag, so
+ * there's nothing to reconcile if a cleaner marks one done then adds a
+ * photo anyway.
+ */
+export async function setStandardCompletedWithoutPhoto(cleaningStandardId: string, value: boolean) {
+  const { user } = await assertIsRole(["cleaner"]);
+
+  const admin = createAdminClient();
+  const { data: standard, error: standardError } = await admin
+    .from("cleaning_standards")
+    .select("cleaning_id, photo_required")
+    .eq("id", cleaningStandardId)
+    .single();
+  if (standardError || !standard) throw new Error("Checklist item not found");
+  if (standard.photo_required) throw new Error("This standard needs a photo");
+
+  const { data: cleaning, error: cleaningError } = await admin
+    .from("cleanings")
+    .select("cleaner_id, status")
+    .eq("id", standard.cleaning_id)
+    .single();
+  if (cleaningError || !cleaning) throw new Error("Cleaning not found");
+  if (cleaning.cleaner_id !== user.id) throw new Error("Not your cleaning");
+  if (cleaning.status !== "in_progress") throw new Error("This job isn't in progress");
+
+  const { error: updateError } = await admin
+    .from("cleaning_standards")
+    .update({ completed_without_photo: value })
+    .eq("id", cleaningStandardId);
+  if (updateError) throw new Error(updateError.message);
+
+  revalidatePath(`/dashboard/cleaner/${standard.cleaning_id}`);
+}
+
+/** Reasons the cleaner can act on are returned, not thrown: Next.js
+ *  replaces thrown messages with a generic one in production. */
+export async function submitForReview(
+  cleaningId: string
+): Promise<{ success: true } | { success: false; error: string }> {
   const { user } = await assertIsRole(["cleaner"]);
 
   const admin = createAdminClient();
@@ -185,7 +228,45 @@ export async function submitForReview(cleaningId: string) {
     .single();
   if (error || !cleaning) throw new Error("Cleaning not found");
   if (cleaning.cleaner_id !== user.id) throw new Error("Not your cleaning");
-  if (cleaning.status !== "in_progress") throw new Error("This job isn't in progress");
+  if (cleaning.status !== "in_progress") return { success: false, error: "This job isn't in progress" };
+
+  // Re-checked here rather than trusted from the client -- the UI
+  // already gates the submit button on the same two rules (every
+  // required standard photographed or marked done, every area's
+  // photo minimum met), but this is the one place that can't be
+  // bypassed by calling the action directly.
+  const { data: standards, error: standardsError } = await admin
+    .from("cleaning_standards")
+    .select("id, area, client_area_id, photo_required, min_photo_count, completed_without_photo, is_obsolete")
+    .eq("cleaning_id", cleaningId);
+  if (standardsError) throw new Error(standardsError.message);
+
+  const { data: photos, error: photosError } = await admin
+    .from("cleaning_photos")
+    .select("cleaning_standard_id")
+    .eq("author_role", "cleaner")
+    .in("cleaning_standard_id", (standards ?? []).map((s) => s.id));
+  if (photosError) throw new Error(photosError.message);
+
+  const photoCountByStandard = new Map<string, number>();
+  for (const p of photos ?? []) {
+    photoCountByStandard.set(p.cleaning_standard_id, (photoCountByStandard.get(p.cleaning_standard_id) ?? 0) + 1);
+  }
+
+  const blocker = submissionBlocker(
+    getSubmissionReadiness(
+      (standards ?? []).map((s) => ({
+        area: s.area,
+        clientAreaId: s.client_area_id,
+        photoRequired: s.photo_required,
+        minPhotoCount: s.min_photo_count,
+        completedWithoutPhoto: s.completed_without_photo,
+        isObsolete: s.is_obsolete,
+        cleanerPhotoCount: photoCountByStandard.get(s.id) ?? 0,
+      }))
+    )
+  );
+  if (blocker) return { success: false, error: blocker };
 
   const { error: updateError } = await admin
     .from("cleanings")
@@ -196,4 +277,5 @@ export async function submitForReview(cleaningId: string) {
   revalidatePath(`/dashboard/cleaner/${cleaningId}`);
   revalidatePath("/dashboard/cleaner");
   revalidatePath("/dashboard/admin/cleanings");
+  return { success: true };
 }

@@ -303,6 +303,38 @@ describe("assignChecklistToCleaning (integration)", () => {
     expect(clientAreaIdsByLabel.get("Office 1")).not.toBe(clientAreaIdsByLabel.get("Office 2"));
     expect(checklist!.every((c) => c.client_area_id !== null)).toBe(true);
   });
+
+  it("snapshots each standard's photo_required and each area's min_photo_count onto cleaning_standards", async () => {
+    const { clientId, officeTemplate } = await createCommercialClientFixture();
+    const admin = createAdminClient();
+
+    // Office: a bigger photo minimum than the migration default, and its
+    // two standards given opposite photo_required values (the fixture's
+    // catalog inserts don't set this explicitly, so both would otherwise
+    // share whatever the column default happens to be -- setting both
+    // here proves the snapshot carries each one's own value, not a
+    // blanket default). Toilet is left at the area-template default so
+    // this also proves that default (2) comes through untouched.
+    await admin.from("area_templates").update({ min_photo_count: 5 }).eq("id", officeTemplate.id);
+    await admin.from("standards_catalog").update({ photo_required: false }).eq("title", "Wipe desks");
+    await admin.from("standards_catalog").update({ photo_required: true }).eq("title", "Empty bins");
+
+    const { data: cleaning } = await admin.from("cleanings").insert({ client_id: clientId }).select("id").single();
+    const result = await assignChecklistToCleaning(cleaning!.id, clientId, null);
+    expect(result.success).toBe(true);
+
+    const { data: checklist } = await admin
+      .from("cleaning_standards")
+      .select("title, area, photo_required, min_photo_count")
+      .eq("cleaning_id", cleaning!.id);
+
+    const officeRows = checklist!.filter((c) => c.area === "Office 1" || c.area === "Office 2");
+    const toiletRows = checklist!.filter((c) => c.area?.startsWith("Toilet"));
+    expect(officeRows.every((c) => c.min_photo_count === 5)).toBe(true);
+    expect(toiletRows.every((c) => c.min_photo_count === 2)).toBe(true);
+    expect(officeRows.find((c) => c.title === "Wipe desks")!.photo_required).toBe(false);
+    expect(officeRows.find((c) => c.title === "Empty bins")!.photo_required).toBe(true);
+  });
 });
 
 describe("refreshCleaningStandards (integration)", () => {
@@ -342,5 +374,31 @@ describe("refreshCleaningStandards (integration)", () => {
       .eq("title", "Vacuum carpet");
     expect(checklist).toHaveLength(2);
     expect(new Set(checklist!.map((c) => c.area))).toEqual(new Set(["Office 1", "Office 2"]));
+  });
+
+  it("syncs an area's min_photo_count and a standard's photo_required onto rows already on the checklist", async () => {
+    const { clientId, officeTemplate } = await createCommercialClientFixture();
+    const admin = createAdminClient();
+
+    const { data: cleaning } = await admin.from("cleanings").insert({ client_id: clientId }).select("id").single();
+    await assignChecklistToCleaning(cleaning!.id, clientId, null);
+
+    // Both changed *after* the checklist already exists -- this is the
+    // "admin tweaks a setting while a job is mid-flight" case the sync
+    // (not just the insert) path has to cover.
+    await admin.from("area_templates").update({ min_photo_count: 7 }).eq("id", officeTemplate.id);
+    await admin.from("standards_catalog").update({ photo_required: false }).eq("title", "Empty bins");
+
+    const refreshResult = await refreshCleaningStandards(cleaning!.id, clientId);
+    expect(refreshResult.success).toBe(true);
+
+    const { data: checklist } = await admin
+      .from("cleaning_standards")
+      .select("title, area, photo_required, min_photo_count")
+      .eq("cleaning_id", cleaning!.id)
+      .in("area", ["Office 1", "Office 2"]);
+
+    expect(checklist!.every((c) => c.min_photo_count === 7)).toBe(true);
+    expect(checklist!.filter((c) => c.title === "Empty bins").every((c) => c.photo_required === false)).toBe(true);
   });
 });

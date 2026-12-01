@@ -433,6 +433,7 @@ export type Database = {
           name: string;
           description: string | null;
           sort_order: number;
+          min_photo_count: number;
           created_at: string;
           updated_at: string;
         };
@@ -442,6 +443,7 @@ export type Database = {
           name: string;
           description?: string | null;
           sort_order?: number;
+          min_photo_count?: number;
           created_at?: string;
           updated_at?: string;
         };
@@ -451,6 +453,7 @@ export type Database = {
           name?: string;
           description?: string | null;
           sort_order?: number;
+          min_photo_count?: number;
           created_at?: string;
           updated_at?: string;
         };
@@ -689,6 +692,9 @@ export type Database = {
           review_status: string;
           supervisor_comment: string | null;
           is_obsolete: boolean;
+          photo_required: boolean;
+          min_photo_count: number;
+          completed_without_photo: boolean;
           created_at: string;
           updated_at: string;
         };
@@ -704,6 +710,9 @@ export type Database = {
           review_status?: string;
           supervisor_comment?: string | null;
           is_obsolete?: boolean;
+          photo_required?: boolean;
+          min_photo_count?: number;
+          completed_without_photo?: boolean;
           created_at?: string;
           updated_at?: string;
         };
@@ -719,6 +728,9 @@ export type Database = {
           review_status?: string;
           supervisor_comment?: string | null;
           is_obsolete?: boolean;
+          photo_required?: boolean;
+          min_photo_count?: number;
+          completed_without_photo?: boolean;
           created_at?: string;
           updated_at?: string;
         };

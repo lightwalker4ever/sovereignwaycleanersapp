@@ -7,6 +7,7 @@ import { ArrowLeft, Check, Loader2, Plus, Undo2, X } from "lucide-react";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { PhotoTile } from "@/components/ui/PhotoTile";
 import { Textarea } from "@/components/ui/textarea";
+import { getReviewProgress } from "@/lib/review-progress";
 import { compressImage } from "@/lib/image-compress";
 import {
   setStandardReview,
@@ -40,7 +41,9 @@ export function ReviewWorkspace({ cleaning }: { cleaning: CleaningDetailForParty
     setItems(cleaning.checklist);
   }
   const [currentId, setCurrentId] = useState<string>(
-    () => items.find((i) => i.reviewStatus === "pending")?.id ?? items[0]?.id ?? ""
+    () =>
+      (items.find((i) => !i.isObsolete && i.reviewStatus === "pending") ?? items.find((i) => !i.isObsolete) ?? items[0])
+        ?.id ?? ""
   );
   const [draftComment, setDraftComment] = useState<string>(
     () => items.find((i) => i.id === currentId)?.supervisorComment ?? ""
@@ -57,10 +60,14 @@ export function ReviewWorkspace({ cleaning }: { cleaning: CleaningDetailForParty
   const currentIndex = Math.max(0, items.findIndex((i) => i.id === currentId));
   const current = items[currentIndex];
 
-  const markedCount = items.filter((i) => i.reviewStatus !== "pending").length;
-  const notMetCount = items.filter((i) => i.reviewStatus === "not_met").length;
-  const leftCount = items.length - markedCount;
-  const allMet = items.length > 0 && leftCount === 0 && notMetCount === 0;
+  // Same rules finalizeCleaning() enforces on the server.
+  const {
+    total: totalCount,
+    marked: markedCount,
+    notMet: notMetCount,
+    left: leftCount,
+    canFinalize: allMet,
+  } = getReviewProgress(items);
 
   function selectItem(id: string) {
     setCurrentId(id);
@@ -88,7 +95,7 @@ export function ReviewWorkspace({ cleaning }: { cleaning: CleaningDetailForParty
     startMarking(async () => {
       try {
         await setStandardReview(current.id, next, comment);
-        const nextPending = updated.find((i) => i.reviewStatus === "pending");
+        const nextPending = updated.find((i) => !i.isObsolete && i.reviewStatus === "pending");
         if (nextPending) selectItem(nextPending.id);
       } catch (e) {
         setItems((list) =>
@@ -155,11 +162,13 @@ export function ReviewWorkspace({ cleaning }: { cleaning: CleaningDetailForParty
 
   const cleanerFirstName = cleaning.cleanerName?.split(" ")[0] || "the cleaner";
   const footerMsg =
-    leftCount > 0
+    totalCount === 0
+      ? "There are no standards left to check on this job."
+      : leftCount > 0
       ? `${leftCount} standard${leftCount === 1 ? "" : "s"} left to check. Finalise unlocks when every standard is marked.`
       : notMetCount > 0
         ? `${notMetCount} not met: send it back so ${cleanerFirstName} can redo ${notMetCount === 1 ? "that standard." : "those standards."}`
-        : `All ${items.length} standard${items.length === 1 ? "" : "s"} met. Finalising notifies the client with the results.`;
+        : `All ${totalCount} standard${totalCount === 1 ? "" : "s"} met. Finalising notifies the client with the results.`;
 
   const cleanerNote = current?.photos.find((p) => p.authorRole === "cleaner" && p.comment)?.comment ?? null;
 
@@ -187,12 +196,12 @@ export function ReviewWorkspace({ cleaning }: { cleaning: CleaningDetailForParty
         </div>
         <div className="flex min-w-[180px] flex-col items-end gap-1.5">
           <span className="text-[13px] font-bold">
-            {markedCount} of {items.length} checked
+            {markedCount} of {totalCount} checked
           </span>
           <div className="h-2 w-[180px] overflow-hidden rounded-full bg-dash-track">
             <div
               className="h-full bg-dash-brand-700"
-              style={{ width: `${items.length > 0 ? Math.round((markedCount / items.length) * 100) : 0}%` }}
+              style={{ width: `${totalCount > 0 ? Math.round((markedCount / totalCount) * 100) : 0}%` }}
             />
           </div>
         </div>
@@ -216,7 +225,7 @@ export function ReviewWorkspace({ cleaning }: { cleaning: CleaningDetailForParty
                 type="button"
                 onClick={() => selectItem(item.id)}
                 aria-current={isCurrent ? "step" : undefined}
-                className="flex min-h-14 w-full items-center gap-3 rounded-[10px] border-0 px-2.5 py-3 text-left font-inherit"
+                className={`flex min-h-14 w-full items-center gap-3 rounded-[10px] border-0 px-2.5 py-3 text-left font-inherit ${item.isObsolete ? "opacity-60" : ""}`}
                 style={{
                   background: isCurrent ? "var(--color-dash-border-soft)" : "transparent",
                   outline: isCurrent ? "2px solid var(--color-dash-brand-700)" : "none",
@@ -236,7 +245,7 @@ export function ReviewWorkspace({ cleaning }: { cleaning: CleaningDetailForParty
                 <span className="flex flex-1 flex-col gap-0.5 text-left">
                   <span className="text-sm font-bold">{item.title}</span>
                   <span className="text-xs text-dash-muted">
-                    {item.reviewStatus === "met" ? "Met" : item.reviewStatus === "not_met" ? "Not met" : "To check"}
+                    {item.isObsolete ? "No longer required" : item.reviewStatus === "met" ? "Met" : item.reviewStatus === "not_met" ? "Not met" : "To check"}
                   </span>
                 </span>
               </button>
@@ -307,6 +316,12 @@ export function ReviewWorkspace({ cleaning }: { cleaning: CleaningDetailForParty
               )}
             </div>
 
+            {current.isObsolete ? (
+              <p className="rounded-[10px] bg-dash-bg p-3 text-sm text-dash-ink-2">
+                This standard is no longer required, so it doesn&apos;t need a verdict.
+              </p>
+            ) : (
+              <>
             <label className="flex flex-col gap-1.5 text-sm font-semibold">
               Comment for the cleaner{" "}
               <span className="text-[13px] font-normal text-dash-muted">Required if you mark this Not met</span>
@@ -357,6 +372,8 @@ export function ReviewWorkspace({ cleaning }: { cleaning: CleaningDetailForParty
                 Not met
               </button>
             </div>
+              </>
+            )}
           </section>
         )}
       </div>

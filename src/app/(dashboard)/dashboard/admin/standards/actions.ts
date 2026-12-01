@@ -160,7 +160,7 @@ export async function duplicateBucket(bucketId: string): Promise<string> {
 
   const { data: templates, error: templatesError } = await admin
     .from("area_templates")
-    .select("id, name, description, sort_order")
+    .select("id, name, description, sort_order, min_photo_count")
     .eq("bucket_id", bucketId)
     .order("sort_order", { ascending: true });
   if (templatesError) throw new Error(templatesError.message);
@@ -207,7 +207,7 @@ export async function deleteBucket(bucketId: string) {
  */
 async function copyAreaTemplate(
   admin: AdminClient,
-  source: { id: string; name: string; description: string | null; sort_order: number },
+  source: { id: string; name: string; description: string | null; sort_order: number; min_photo_count: number },
   targetBucketId: string
 ): Promise<string> {
   const { data: newTemplate, error: newTemplateError } = await admin
@@ -217,6 +217,7 @@ async function copyAreaTemplate(
       name: source.name,
       description: source.description,
       sort_order: source.sort_order,
+      min_photo_count: source.min_photo_count,
     })
     .select("id")
     .single();
@@ -248,6 +249,10 @@ export interface AreaTemplateDetail {
   bucketId: string;
   name: string;
   description: string | null;
+  /** Minimum total cleaner photos required across this area's instances
+   *  on a cleaning before it can be submitted for review. 0 = no
+   *  area-level requirement. */
+  minPhotoCount: number;
   standards: {
     /** area_template_standards.id -- this area's attachment, used for detach/reorder. */
     attachmentId: string;
@@ -274,7 +279,11 @@ export async function getAreaTemplate(areaTemplateId: string): Promise<AreaTempl
     { data: template, error },
     { data: attachments, error: attachmentsError },
   ] = await Promise.all([
-    admin.from("area_templates").select("id, bucket_id, name, description").eq("id", areaTemplateId).single(),
+    admin
+      .from("area_templates")
+      .select("id, bucket_id, name, description, min_photo_count")
+      .eq("id", areaTemplateId)
+      .single(),
     admin
       .from("area_template_standards")
       .select("id, standard_id, sort_order, standards_catalog(title, description, photo_required)")
@@ -299,6 +308,7 @@ export async function getAreaTemplate(areaTemplateId: string): Promise<AreaTempl
     bucketId: template.bucket_id,
     name: template.name,
     description: template.description,
+    minPhotoCount: template.min_photo_count,
     standards: (attachments ?? []).flatMap((a) => {
       const catalogEntry = a.standards_catalog as unknown as {
         title: string;
@@ -368,13 +378,26 @@ export async function updateAreaTemplateField(
   revalidatePath("/dashboard/admin/standards");
 }
 
+/** 0 = no area-level photo requirement for this area. Enforced when a
+ *  cleaner submits a job for review -- see submitForReview(). */
+export async function setAreaTemplateMinPhotoCount(areaTemplateId: string, count: number) {
+  await assertIsRole(["admin"]);
+  if (!Number.isInteger(count) || count < 0) throw new Error("Enter a whole number, 0 or more");
+
+  const admin = createAdminClient();
+  const { error } = await admin.from("area_templates").update({ min_photo_count: count }).eq("id", areaTemplateId);
+  if (error) throw new Error(error.message);
+
+  revalidatePath("/dashboard/admin/standards");
+}
+
 export async function duplicateAreaTemplate(areaTemplateId: string): Promise<string> {
   await assertIsRole(["admin"]);
 
   const admin = createAdminClient();
   const { data: template, error } = await admin
     .from("area_templates")
-    .select("id, bucket_id, name, description, sort_order")
+    .select("id, bucket_id, name, description, sort_order, min_photo_count")
     .eq("id", areaTemplateId)
     .single();
   if (error || !template) throw new Error(error?.message ?? "Area not found");
